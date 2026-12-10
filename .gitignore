@@ -1,0 +1,58 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+.secrets
+.secrets/
+secrets/
+.aws/
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Reference project
+/EGX-Financial-Data-Platform/
+
+# Python Virtual Environments & Caches
+.venv/
+venv/
+.virtualenv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.cache/
+dist/
+build/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/.next/
+
+# Raw Datasets & Financial Files
+*.csv
+*.xlsx
+*.xls
+*.parquet
+data/raw/
+
+# Database Dumps & Backups (keep SQL source files trackable)
+*.dump
+*.bak
+*.sql.gz
+dumps/
+
+# Power BI Files
+*.pbix
+
+# OS / Editor
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
