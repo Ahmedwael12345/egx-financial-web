@@ -34,6 +34,16 @@ earnings period and balance averaging for ROA and ROE, and review a COGS-based i
 turnover definition. Keep SWDY FY2025 Operating Income reported annual (25,207) separate
 from the displayed quarter sum (25,187), a 20 million EGP difference.
 
+## Financial analysis
+
+Use `from egx_financial_web.analytics import analyze_financials` and
+`analysis = analyze_financials(gold)`. The in-memory engine returns reported observations,
+debt to assets, quarterly revenue, operating income and net income growth, operating and net
+margins, signed-CapEx free cash flow, cash-flow margins, and guarded four-quarter TTM flows.
+Quarterly comparisons use the audited SWDY calendar and period evidence.
+Unavailable results carry a reason. Blocked metrics such as EBITDA, ROE, and quick ratio
+are intentionally deferred.
+
 ## Database configuration
 
 Export these variables in the process environment. Use `.env.example` as a reference and
