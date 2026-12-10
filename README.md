@@ -109,3 +109,7 @@ publication. For a separate development frontend, set
 `CORS_ALLOWED_ORIGINS=http://localhost:5173` or the actual client origin.
 The default allows no cross-origin clients. Configure reverse-proxy request
 rate and concurrency limits before exposing the API publicly.
+
+## Local dashboard
+
+See [frontend/README.md](frontend/README.md) for the React dashboard setup, local API connection, and verification commands.
