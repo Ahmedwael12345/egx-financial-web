@@ -82,3 +82,30 @@ for Silver, Gold, and analysis. Integration tests are opt-in with
 4. **Step 4 — Financial Analytics**: Core financial ratio and metric calculations (`analytics/`).
 5. **Step 5 — API & Frontend**: FastAPI endpoints (`api/`) and web UI (`frontend/`).
 6. **Step 6 — Testing & Deployment**: Unit/integration tests (`tests/`) and production readiness.
+
+## Financial API
+
+Export `TARGET_DATABASE_URL` for the runtime role and run:
+
+```sh
+PYTHONPATH=src uvicorn egx_financial_web.api.app:create_app --factory --host 127.0.0.1 --port 8000
+```
+
+- `GET /api/v1/companies/{market}/{ticker}/dashboard` returns quarterly statements and analysis.
+- `GET /health/live` checks the process. `GET /health/ready` checks the guarded target and its schema.
+
+Fresh requests read PostgreSQL. Cold and stale requests may perform a bounded refresh.
+A concurrent cold request can return `202` with `Retry-After`. A failed refresh can
+return usable stale data. Statement timestamps can differ after partial publication.
+Derived metrics use one accepted acquisition run.
+
+Financial values are decimal strings. Unavailable values are null with a reason.
+Derived ratios are fractions. Dashboard responses use `Cache-Control: no-store`.
+
+Use `.env.example` for `CACHE_TTL_SECONDS`, `REFRESH_LEASE_SECONDS`,
+`REFRESH_DEADLINE_SECONDS`, `REFRESH_RETRY_COOLDOWN_SECONDS`, and the
+`DB_*_TIMEOUT_*` settings. The lease must exceed the deadline with room for
+publication. For a separate development frontend, set
+`CORS_ALLOWED_ORIGINS=http://localhost:5173` or the actual client origin.
+The default allows no cross-origin clients. Configure reverse-proxy request
+rate and concurrency limits before exposing the API publicly.

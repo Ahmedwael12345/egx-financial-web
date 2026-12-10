@@ -5,6 +5,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from time import monotonic
 
 import psycopg
 
@@ -22,11 +23,19 @@ from .repository import (
 )
 from .snapshots import PROVIDER_NAME, snapshot
 
+_PUBLICATION_SECONDS = 5
+
+
+class PublicationFailed(RuntimeError):
+    """Publication did not complete and its transaction was rolled back."""
+
 
 @dataclass(frozen=True, slots=True)
 class RefreshPolicy:
     ttl_seconds: int
     lease_seconds: int
+    deadline_seconds: int | None = None
+    cooldown_seconds: int = 0
 
     @classmethod
     def from_environment(cls) -> "RefreshPolicy":
@@ -42,6 +51,15 @@ class RefreshPolicy:
     def __post_init__(self) -> None:
         if self.ttl_seconds <= 0 or self.lease_seconds <= 0:
             raise ValueError("Cache TTL and refresh lease must be positive.")
+        if self.cooldown_seconds < 0:
+            raise ValueError("Refresh retry cooldown cannot be negative.")
+        deadline = self.deadline_seconds
+        if deadline is not None and not (
+            _PUBLICATION_SECONDS < deadline < self.lease_seconds - _PUBLICATION_SECONDS
+        ):
+            raise ValueError(
+                "Refresh deadline must allow publication time and fit within the lease."
+            )
 
 
 def sanitize_error(error: AcquisitionError) -> StoredError:
@@ -55,6 +73,8 @@ def sanitize_error(error: AcquisitionError) -> StoredError:
             status in (429, 500, 502, 503, 504) if status is not None else None,
             status,
         )
+    if error.kind is ErrorKind.TIMEOUT:
+        return StoredError("timeout", "Provider acquisition timed out.", True)
     if error.kind is ErrorKind.TRANSPORT:
         return StoredError("transport", "Provider transport failed.")
     return StoredError("parse", "Provider statement could not be parsed.", False)
@@ -121,25 +141,39 @@ def refresh_company(
     ticker: str,
     *,
     policy: RefreshPolicy | None = None,
-    acquire: Callable[[str, str], AcquisitionResult] = acquire_financials,
+    acquire: Callable[[str, str], AcquisitionResult] | None = None,
     force: bool = False,
     trigger: str = "manual",
 ) -> RefreshResult:
     """Refresh the quarterly source if stale, with no connection held across acquisition."""
     if policy is None:
         policy = RefreshPolicy.from_environment()
+    deadline = None if policy.deadline_seconds is None else monotonic() + policy.deadline_seconds
     claim = claim_refresh(
         market,
         ticker,
         ttl_seconds=policy.ttl_seconds,
         lease_seconds=policy.lease_seconds,
+        cooldown_seconds=policy.cooldown_seconds,
         force=force,
         trigger=trigger,
     )
     if isinstance(claim, RefreshResult):
         return claim
+    if deadline is not None and monotonic() >= deadline - _PUBLICATION_SECONDS:
+        return _failed(claim, "timeout", "Refresh acquisition budget expired.")
     try:
-        acquisition = acquire(claim.market, claim.ticker)
+        acquisition = (
+            acquire_financials(
+                claim.market,
+                claim.ticker,
+                deadline=None if deadline is None else deadline - _PUBLICATION_SECONDS,
+            )
+            if acquire is None
+            else acquire(claim.market, claim.ticker)
+        )
+    except TimeoutError:
+        return _failed(claim, "timeout", "Refresh acquisition timed out.")
     except (OSError, RuntimeError, ValueError):
         return _failed(
             claim, "acquisition_failed", "Acquisition failed before returning statements."
@@ -159,11 +193,21 @@ def refresh_company(
     except (TypeError, ValueError):
         return _failed(claim, "invalid_acquisition", "Acquisition statements were malformed.")
     try:
-        return publish_refresh(claim, acquisition.retrieved_at, outcomes)
-    except psycopg.Error:
+        if deadline is None:
+            return publish_refresh(claim, acquisition.retrieved_at, outcomes)
+        if monotonic() >= deadline:
+            return _failed(claim, "timeout", "Refresh execution budget expired.")
+        return publish_refresh(claim, acquisition.retrieved_at, outcomes, deadline=deadline)
+    except TimeoutError:
+        return _failed(claim, "timeout", "Refresh publication budget expired.")
+    except psycopg.Error as error:
         try:
             _failed(claim, "publication_failed", "Publication rolled back.")
         except (psycopg.Error, LeaseLost):
             # The recorded lease allows recovery when the connection or claim is unavailable.
             pass
-        raise RuntimeError("Financial refresh publication failed and was rolled back.") from None
+        if isinstance(error, (psycopg.OperationalError, psycopg.InterfaceError)):
+            raise
+        raise PublicationFailed(
+            "Financial refresh publication failed and was rolled back."
+        ) from None

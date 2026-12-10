@@ -26,6 +26,7 @@ class ValueKind(StrEnum):
 class ErrorKind(StrEnum):
     HTTP = "http"
     TRANSPORT = "transport"
+    TIMEOUT = "timeout"
     PARSE = "parse"
 
 

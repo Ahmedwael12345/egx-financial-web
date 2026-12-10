@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from time import monotonic
 from uuid import UUID, uuid4
 
 from psycopg.types.json import Jsonb
@@ -130,12 +131,29 @@ def _all_fresh(connection, company_id: int, ttl_seconds: int) -> bool:
     )
 
 
+def _cooling_down(connection, scope, cooldown_seconds: int) -> bool:
+    if not cooldown_seconds:
+        return False
+    row = connection.execute(
+        """
+        SELECT status IN ('failed', 'partial_success', 'interrupted')
+            AND completed_at + %s * interval '1 second' > clock_timestamp()
+        FROM financial.refresh_run
+        WHERE (company_id, provider, frequency) = (%s, %s, %s) AND status <> 'running'
+        ORDER BY started_at DESC, run_id LIMIT 1
+        """,
+        (cooldown_seconds, *scope),
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def claim_refresh(
     market: str,
     ticker: str,
     *,
     ttl_seconds: int,
     lease_seconds: int,
+    cooldown_seconds: int = 0,
     force: bool = False,
     trigger: str = "manual",
 ) -> Claim | RefreshResult:
@@ -178,6 +196,17 @@ def claim_refresh(
         if not force and _all_fresh(connection, company_id, ttl_seconds):
             return RefreshResult("fresh")
 
+        if not force and _cooling_down(connection, scope, cooldown_seconds):
+            active = connection.execute(
+                """
+                SELECT 1 FROM financial.refresh_run
+                WHERE (company_id, provider, frequency) = (%s, %s, %s)
+                    AND status = 'running' AND lease_expires_at > clock_timestamp()
+                """,
+                scope,
+            ).fetchone()
+            return RefreshResult("in_progress" if active else "cooldown")
+
         run_id = uuid4()
         claimed = connection.execute(
             """
@@ -200,6 +229,10 @@ def claim_refresh(
         if not force and _all_fresh(connection, company_id, ttl_seconds):
             connection.rollback()
             return RefreshResult("fresh")
+
+        if not force and _cooling_down(connection, scope, cooldown_seconds):
+            connection.rollback()
+            return RefreshResult("cooldown")
 
         with connection.cursor() as cursor:
             cursor.executemany(
@@ -277,6 +310,8 @@ def publish_refresh(
     retrieved_at: datetime | None,
     outcomes: dict[StatementType, StatementOutcome],
     run_error: StoredError | None = None,
+    *,
+    deadline: float | None = None,
 ) -> RefreshResult:
     if outcomes.keys() != set(StatementType):
         raise ValueError("Publication requires an outcome for each requested statement.")
@@ -361,6 +396,8 @@ def publish_refresh(
         status = "failed"
         if accepted:
             status = "success" if accepted == len(outcomes) else "partial_success"
+        if deadline is not None and monotonic() >= deadline:
+            raise TimeoutError("Refresh publication exceeded its execution budget.")
         final = connection.execute(
             """
             UPDATE financial.refresh_run SET status = %s, completed_at = clock_timestamp(),
@@ -378,7 +415,83 @@ def publish_refresh(
         ).fetchone()
         if final is None:
             raise LeaseLost("Lease expired during publication; publication was rolled back.")
+        if deadline is not None and monotonic() >= deadline:
+            raise TimeoutError("Refresh publication exceeded its execution budget.")
     return RefreshResult(status, claim.run_id)
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshAttempt:
+    started_at: datetime
+    status: str
+    failures: tuple[tuple[str, int | None], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ServingState:
+    now: datetime
+    display_name: str | None = None
+    current: tuple[CurrentStatement, ...] = ()
+    accepted_run_id: UUID | None = None
+    last_attempt: RefreshAttempt | None = None
+    refresh_in_progress: bool = False
+
+
+def read_serving_state(market: str, ticker: str) -> ServingState:
+    """Pin serving pointers and attempt metadata from the same database snapshot."""
+    market, ticker = normalize_company(market, ticker)
+    with connect_target(repeatable_read=True) as connection:
+        (now,) = connection.execute("SELECT transaction_timestamp()").fetchone()
+        company = connection.execute(
+            "SELECT company_id, display_name FROM financial.company WHERE market = %s AND ticker = %s",
+            (market, ticker),
+        ).fetchone()
+        if company is None:
+            return ServingState(now)
+        company_id, display_name = company
+        scope = (company_id, PROVIDER, FREQUENCY)
+        last = connection.execute(
+            """
+            SELECT run_id, started_at, status, error_code, lease_expires_at > %s
+            FROM financial.refresh_run WHERE (company_id, provider, frequency) = (%s, %s, %s)
+            ORDER BY started_at DESC, run_id LIMIT 1
+            """,
+            (now, *scope),
+        ).fetchone()
+        accepted = connection.execute(
+            """
+            SELECT run_id FROM financial.refresh_run
+            WHERE (company_id, provider, frequency) = (%s, %s, %s)
+                AND status IN ('success', 'partial_success')
+            ORDER BY completed_at DESC, run_id LIMIT 1
+            """,
+            scope,
+        ).fetchone()
+        attempt = None
+        active = False
+        if last:
+            run_id, started, status, error_code, lease_active = last
+            active = status == "running" and lease_active
+            failures = connection.execute(
+                """
+                SELECT error_code, http_status FROM financial.refresh_statement
+                WHERE run_id = %s AND error_code IS NOT NULL ORDER BY request_order
+                """,
+                (run_id,),
+            ).fetchall()
+            if error_code:
+                failures.append((error_code, None))
+            attempt = RefreshAttempt(
+                started, status if active or status != "running" else "interrupted", tuple(failures)
+            )
+        return ServingState(
+            now,
+            display_name,
+            _current(connection, company_id),
+            accepted[0] if accepted else None,
+            attempt,
+            active,
+        )
 
 
 def current_statements(market: str, ticker: str) -> tuple[CurrentStatement, ...]:

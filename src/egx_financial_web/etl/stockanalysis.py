@@ -4,9 +4,9 @@ import re
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from email.utils import parsedate_to_datetime
-from time import sleep
+from time import monotonic, sleep
 
-from curl_cffi import CurlECode, requests
+from curl_cffi import CurlECode, CurlOpt, requests
 from lxml import etree, html
 
 from .models import (
@@ -257,32 +257,61 @@ def _retry_delay(header: str | None) -> float:
     return 0.25
 
 
+def _can_retry(delay: float, deadline: float | None) -> bool:
+    return delay <= 5 and (deadline is None or deadline - monotonic() > delay + 0.1)
+
+
 def _acquire_statement(
-    session: requests.Session, market: str, market_path: str, ticker: str, statement: StatementType
+    session: requests.Session,
+    market: str,
+    market_path: str,
+    ticker: str,
+    statement: StatementType,
+    deadline: float | None,
 ) -> StatementResult:
     slug = _STATEMENTS[statement][0]
     url = f"https://stockanalysis.com/quote/{market_path}/{ticker}/financials/{slug}/?p=quarterly"
+
+    def timed_out() -> StatementResult:
+        return _failure(statement, url, ErrorKind.TIMEOUT, "Provider acquisition timed out.")
+
     for attempt in range(2):
+        remaining = 15 if deadline is None else deadline - monotonic()
+        if remaining < 0.1:
+            return timed_out()
         try:
-            response = session.get(url, timeout=15, allow_redirects=False)
+            response = session.get(url, timeout=min(15, remaining), allow_redirects=False)
         except requests.exceptions.RequestException as error:
-            transient = (
-                isinstance(error, requests.exceptions.Timeout) or error.code in _TRANSIENT_CURL
+            if deadline is not None and deadline <= monotonic():
+                return timed_out()
+            timeout = isinstance(error, requests.exceptions.Timeout) or (
+                error.code == CurlECode.OPERATION_TIMEDOUT
             )
-            if attempt == 0 and transient:
+            if (
+                attempt == 0
+                and (timeout or error.code in _TRANSIENT_CURL)
+                and _can_retry(0.25, deadline)
+            ):
                 sleep(0.25)
                 continue
-            return _failure(statement, url, ErrorKind.TRANSPORT, f"{type(error).__name__}: {error}")
+            if timeout and deadline is not None:
+                return timed_out()
+            if error.code == CurlECode.FILESIZE_EXCEEDED:
+                return _failure(statement, url, ErrorKind.PARSE, "Provider response is too large.")
+            return _failure(statement, url, ErrorKind.TRANSPORT, "Provider transport failed.")
 
+        if deadline is not None and deadline <= monotonic():
+            return timed_out()
         if response.status_code == 200:
             try:
-                return _parse_statement(response.text, statement, url, market, ticker)
+                result = _parse_statement(response.text, statement, url, market, ticker)
             except (etree.LxmlError, ValueError):
                 return _failure(statement, url, ErrorKind.PARSE, "Invalid statement HTML.")
+            return timed_out() if deadline is not None and deadline <= monotonic() else result
 
         if attempt == 0 and response.status_code in _TRANSIENT_HTTP:
             delay = _retry_delay(response.headers.get("Retry-After"))
-            if delay <= 5:
+            if _can_retry(delay, deadline):
                 sleep(delay)
                 continue
         message = f"StockAnalysis returned HTTP {response.status_code}."
@@ -290,11 +319,16 @@ def _acquire_statement(
     raise AssertionError("The request must return a result on the final attempt.")
 
 
-def acquire(market: str, market_path: str, ticker: str) -> AcquisitionResult:
-    with requests.Session(impersonate="chrome120") as session:
+def acquire(
+    market: str, market_path: str, ticker: str, *, deadline: float | None = None
+) -> AcquisitionResult:
+    options = {"impersonate": "chrome120"}
+    if deadline is not None:
+        options["curl_options"] = {CurlOpt.MAXFILESIZE_LARGE: 8 * 1024 * 1024}
+    with requests.Session(**options) as session:
         session.headers.update(_HEADERS)
         statements = tuple(
-            _acquire_statement(session, market, market_path, ticker, statement)
+            _acquire_statement(session, market, market_path, ticker, statement, deadline)
             for statement in _STATEMENTS
         )
     return AcquisitionResult(market, ticker, "StockAnalysis", datetime.now(UTC), statements)

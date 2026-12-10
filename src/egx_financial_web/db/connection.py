@@ -3,6 +3,8 @@
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -10,6 +12,25 @@ from psycopg.conninfo import conninfo_to_dict
 
 class DatabaseSafetyError(RuntimeError):
     """A database configuration or connection failed a safety check."""
+
+
+@dataclass(frozen=True, slots=True)
+class TargetTimeouts:
+    connect_seconds: int = 2
+    statement_ms: int = 3000
+    lock_ms: int = 750
+
+
+_target_timeouts: ContextVar[TargetTimeouts | None] = ContextVar("target_timeouts", default=None)
+
+
+@contextmanager
+def bounded_target(timeouts: TargetTimeouts) -> Iterator[None]:
+    token = _target_timeouts.set(timeouts)
+    try:
+        yield
+    finally:
+        _target_timeouts.reset(token)
 
 
 def _connection_parameters(variable: str, expected_database: str) -> dict[str, str]:
@@ -34,13 +55,22 @@ def _connection_parameters(variable: str, expected_database: str) -> dict[str, s
 
 @contextmanager
 def _connect(
-    variable: str, expected_database: str, *, read_only: bool
+    variable: str, expected_database: str, *, read_only: bool, repeatable_read: bool = False
 ) -> Iterator[psycopg.Connection]:
     parameters = _connection_parameters(variable, expected_database)
     if read_only:
         parameters["options"] = "-c default_transaction_read_only=on"
 
+    timeouts = _target_timeouts.get() if variable == "TARGET_DATABASE_URL" else None
+    if timeouts is not None:
+        parameters["connect_timeout"] = str(timeouts.connect_seconds)
+        parameters["options"] = (
+            f"-c statement_timeout={timeouts.statement_ms} -c lock_timeout={timeouts.lock_ms}"
+        )
+
     with psycopg.connect(**parameters, autocommit=False) as connection:
+        if repeatable_read:
+            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         if read_only:
             connection.read_only = True
 
@@ -65,9 +95,11 @@ def connect_source() -> Iterator[psycopg.Connection]:
 
 
 @contextmanager
-def connect_target() -> Iterator[psycopg.Connection]:
+def connect_target(*, repeatable_read: bool = False) -> Iterator[psycopg.Connection]:
     """Open a transaction on the writable development database."""
-    with _connect("TARGET_DATABASE_URL", "egx_web_dev", read_only=False) as connection:
+    with _connect(
+        "TARGET_DATABASE_URL", "egx_web_dev", read_only=False, repeatable_read=repeatable_read
+    ) as connection:
         yield connection
 
 
