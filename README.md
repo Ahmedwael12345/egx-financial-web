@@ -23,6 +23,17 @@ statements, source metadata, and per-statement errors. Percentages are stored in
 points with a percentage value type. `egx_financial_db` is a reference database.
 Persistence in the web project's database is a later phase.
 
+## Canonical observations
+
+`to_gold(to_silver(result))` maps reviewed EGX StockAnalysis labels to reported concepts.
+Unmapped and conflicting candidates retain their Silver provenance. Row units and period
+basis carry evidence without rescaling values or deriving financial metrics.
+
+For the analysis phase, preserve signed CapEx when defining free cash flow, document the
+earnings period and balance averaging for ROA and ROE, and review a COGS-based inventory
+turnover definition. Keep SWDY FY2025 Operating Income reported annual (25,207) separate
+from the displayed quarter sum (25,187), a 20 million EGP difference.
+
 ## Database configuration
 
 Export these variables in the process environment. Use `.env.example` as a reference and
