@@ -69,3 +69,10 @@ def connect_target() -> Iterator[psycopg.Connection]:
     """Open a transaction on the writable development database."""
     with _connect("TARGET_DATABASE_URL", "egx_web_dev", read_only=False) as connection:
         yield connection
+
+
+@contextmanager
+def connect_migration() -> Iterator[psycopg.Connection]:
+    """Open a guarded development transaction with the operator's DDL role."""
+    with _connect("TARGET_MIGRATION_DATABASE_URL", "egx_web_dev", read_only=False) as connection:
+        yield connection

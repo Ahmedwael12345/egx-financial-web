@@ -60,6 +60,21 @@ transaction context managers. Both verify the database name before yielding a co
 The source also requires a read-only transaction, while the target requires a read-write
 transaction. Both databases and their roles are provisioned separately.
 
+## PostgreSQL persistence
+
+Export the operator-only `TARGET_MIGRATION_DATABASE_URL` from a separate ignored
+`.env.migration` file or secret store, then run
+`PYTHONPATH=src python -m egx_financial_web.db.migrate` from the repository root.
+The migration role owns the target schema. Runtime uses the separate
+`TARGET_DATABASE_URL` role. Both connections are guarded to `egx_web_dev`.
+
+`egx_financial_web.db.refresh.refresh_company()` uses `CACHE_TTL_SECONDS` and
+`REFRESH_LEASE_SECONDS`. It acquires StockAnalysis statements outside database
+transactions, stores immutable parsed revisions and refresh history, and advances
+accepted statement pointers. `hydrate_run()` in `db.repository` reloads one run
+for Silver, Gold, and analysis. Integration tests are opt-in with
+`EGX_PERSISTENCE_INTEGRATION_TESTS=1` on an isolated `egx_web_dev` instance.
+
 ## Development Phases
 1. **Step 1 — Project Initialization**: Directory structure, `pyproject.toml`, `.env.example`, `.gitignore`, and `README.md`.
 2. **Step 2 — Database Schema & Connection**: PostgreSQL schema design (`sql/`) and `psycopg` 3 connection/session layer (`db/`).

@@ -9,8 +9,8 @@ _MARKET_PATHS = {"EGX": "egx"}
 _TICKER = re.compile(r"[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*")
 
 
-def acquire_financials(market: str, ticker: str) -> AcquisitionResult:
-    """Return the quarterly StockAnalysis statements for an EGX ticker."""
+def normalize_company(market: str, ticker: str) -> tuple[str, str]:
+    """Validate the company identifier shared by acquisition and persistence."""
     if not isinstance(market, str):
         raise TypeError("Market must be text. Supported market: EGX.")
     market = market.strip().upper()
@@ -25,4 +25,10 @@ def acquire_financials(market: str, ticker: str) -> AcquisitionResult:
             "Ticker must contain ASCII letters or digits, with optional dots or hyphens."
         )
 
-    return stockanalysis.acquire(market, _MARKET_PATHS[market], ticker.upper())
+    return market, ticker.upper()
+
+
+def acquire_financials(market: str, ticker: str) -> AcquisitionResult:
+    """Return the quarterly StockAnalysis statements for an EGX ticker."""
+    market, ticker = normalize_company(market, ticker)
+    return stockanalysis.acquire(market, _MARKET_PATHS[market], ticker)
