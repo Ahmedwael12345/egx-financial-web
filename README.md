@@ -10,6 +10,22 @@
 - **API Layer (`src/egx_financial_web/api/`)**: FastAPI endpoints serving structured financial data and analytics to the frontend.
 - **Frontend (`frontend/`)**: Web interface for exploring company financials, ratios, and trends.
 
+## Database configuration
+
+Export these variables in the process environment. Use `.env.example` as a reference and
+keep real credentials in your local environment or an ignored `.env` file. The connection
+module reads exported variables.
+
+| Variable | Database | Required role |
+| --- | --- | --- |
+| `SOURCE_DATABASE_URL` | `egx_financial_db` | Dedicated SELECT-only role with access to the Gold tables and no ownership or write privileges |
+| `TARGET_DATABASE_URL` | `egx_web_dev` | Separate development role with write privileges scoped to this database |
+
+Use `connect_source()` and `connect_target()` from `egx_financial_web.db.connection` as
+transaction context managers. Both verify the database name before yielding a connection.
+The source also requires a read-only transaction, while the target requires a read-write
+transaction. Both databases and their roles are provisioned separately.
+
 ## Development Phases
 1. **Step 1 — Project Initialization**: Directory structure, `pyproject.toml`, `.env.example`, `.gitignore`, and `README.md`.
 2. **Step 2 — Database Schema & Connection**: PostgreSQL schema design (`sql/`) and `psycopg` 3 connection/session layer (`db/`).
