@@ -10,6 +10,19 @@
 - **API Layer (`src/egx_financial_web/api/`)**: FastAPI endpoints serving structured financial data and analytics to the frontend.
 - **Frontend (`frontend/`)**: Web interface for exploring company financials, ratios, and trends.
 
+## Quarterly acquisition
+
+```python
+from egx_financial_web.etl import acquire_financials
+
+result = acquire_financials(market="EGX", ticker="SWDY")
+```
+
+EGX quarterly statements come directly from StockAnalysis. The result contains in-memory
+statements, source metadata, and per-statement errors. Percentages are stored in percentage
+points with a percentage value type. `egx_financial_db` is a reference database.
+Persistence in the web project's database is a later phase.
+
 ## Database configuration
 
 Export these variables in the process environment. Use `.env.example` as a reference and
