@@ -135,6 +135,10 @@ def _check_readiness(timeouts: TargetTimeouts) -> None:
 
 
 def create_app(*, settings: APISettings | None = None, service=None, readiness=None) -> FastAPI:
+    if level := os.environ.get("LOG_LEVEL", "").strip():
+        _LOG.setLevel(level.upper())
+        logging.basicConfig()
+
     settings = APISettings.from_environment() if settings is None else settings
     policy = RefreshPolicy(
         settings.cache_ttl_seconds,

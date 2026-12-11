@@ -85,11 +85,7 @@ for Silver, Gold, and analysis. Integration tests are opt-in with
 
 ## Financial API
 
-Export `TARGET_DATABASE_URL` for the runtime role and run:
-
-```sh
-PYTHONPATH=src uvicorn egx_financial_web.api.app:create_app --factory --host 127.0.0.1 --port 8000
-```
+For local startup, follow the [daily workflow](#daily-local-workflow).
 
 - `GET /api/v1/companies/{market}/{ticker}/dashboard` returns quarterly statements and analysis.
 - `GET /health/live` checks the process. `GET /health/ready` checks the guarded target and its schema.
@@ -110,6 +106,58 @@ publication. For a separate development frontend, set
 The default allows no cross-origin clients. Configure reverse-proxy request
 rate and concurrency limits before exposing the API publicly.
 
-## Local dashboard
+## Daily local workflow
 
-See [frontend/README.md](frontend/README.md) for the React dashboard setup, local API connection, and verification commands.
+Run these commands from the repository root. Use the existing PostgreSQL 14 project
+cluster for `egx_web_dev` on port `55436`. A separate PostgreSQL instance may be
+listening on `5432`.
+
+1. Check the project cluster:
+
+   ```sh
+   pg_bin=/opt/homebrew/opt/postgresql@14/bin
+   pg_dir="$PWD/.cache/phase6-postgres"
+   "$pg_bin/pg_ctl" -D "$pg_dir/data" status
+   ```
+
+   If it is stopped and the existing data directory contains `PG_VERSION` for
+   PostgreSQL 14, start it with the project socket directory:
+
+   ```sh
+   "$pg_bin/pg_ctl" -D "$pg_dir/data" -l "$pg_dir/server.log" \
+     -o "-h 127.0.0.1 -p 55436 -k \"$pg_dir\"" -w start
+   ```
+
+   If the data directory is missing, stop and locate the existing cluster. Never
+   initialize a new cluster as part of daily startup.
+
+2. In the backend terminal, activate the project's Python environment and export
+   the runtime `TARGET_DATABASE_URL` for `egx_web_dev` on port `55436` from ignored
+   local configuration. Start FastAPI with request diagnostics enabled:
+
+   ```sh
+   PYTHONPATH=src LOG_LEVEL=INFO CORS_ALLOWED_ORIGINS=http://localhost:5173 \
+     uvicorn egx_financial_web.api.app:create_app --factory --host 127.0.0.1 --port 8000
+   ```
+
+   The backend terminal logs the request ID, company key when available, HTTP
+   status, cache and refresh outcomes, and duration. Check both health endpoints
+   before opening the dashboard:
+
+   ```sh
+   curl -fsS http://127.0.0.1:8000/health/live
+   curl -fsS http://127.0.0.1:8000/health/ready
+   ```
+
+3. In another terminal, run `npm --prefix frontend ci` if dependencies need installing.
+   Then start Vite and open [http://localhost:5173](http://localhost:5173).
+
+   ```sh
+   VITE_API_BASE_URL=http://127.0.0.1:8000 npm --prefix frontend run dev
+   ```
+
+4. Use Ctrl+C in the Vite and FastAPI terminals to stop them. PostgreSQL can stay
+   running. To stop only the project cluster, run
+   `"$pg_bin/pg_ctl" -D "$pg_dir/data" -m fast -w stop` in the shell from step 1.
+
+See [frontend/README.md](frontend/README.md) for frontend configuration and checks.

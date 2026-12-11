@@ -131,6 +131,8 @@ it('starts at the latest analysis period and switches summaries only to exact AP
   const originalTable = within(statements).getByRole('table', { name: /^Income Statement/ })
   const source = within(statements).getByRole('link', { name: 'StockAnalysis' })
   expect(card('Revenue').getByText('EGP 99,717 million')).toBeTruthy()
+  expect(card('Revenue').getByText('Ended 30 Sept 2026')).toBeTruthy()
+  expect(card('Revenue').getByText('Period basis unverified')).toBeTruthy()
   for (const label of ['Free cash flow', 'Operating margin']) {
     expect(card(label).getByText('N/A')).toBeTruthy()
     expect(card(label).getByText('The reporting period basis is unverified.')).toBeTruthy()
@@ -142,11 +144,13 @@ it('starts at the latest analysis period and switches summaries only to exact AP
   expect(card('Free cash flow').getByText('EGP 1,124 million')).toBeTruthy()
   expect(card('Operating margin').getByText('7.51%')).toBeTruthy()
   expect(card('Revenue').getByText('EGP 81,341 million')).toBeTruthy()
+  expect(kpis.queryByText('Period basis unverified')).toBeNull()
   expect(ttmPanel.getByText('EGP 250,000 million')).toBeTruthy()
   expect(ttmPanel.getByText('1 Jan 2025 – 31 Dec 2025')).toBeTruthy()
 
   fireEvent.change(selector, { target: { value: '2026-06-30' } })
   expect(card('Revenue').getByText('N/A')).toBeTruthy()
+  expect(card('Revenue').queryByText('Period basis unverified')).toBeNull()
   expect(card('Free cash flow').getByText('N/A')).toBeTruthy()
   expect(card('Operating margin').getByText('N/A')).toBeTruthy()
   expect(ttmPanel.queryByText('EGP 250,000 million')).toBeNull()

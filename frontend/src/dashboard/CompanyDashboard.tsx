@@ -174,6 +174,9 @@ export function CompanyDashboard({ data }: { data: Dashboard }) {
             <p className="kpi-value"><Value point={point} /></p>
             <p className="kpi-period">{describePeriod(point, date)}{derived && ' · Derived'}</p>
             {point?.value == null && <small>{unavailableReason(point)}</small>}
+            {!derived && point?.status === 'available' && point.period.basis === 'unknown' && (
+              <small className="metric-warning">Period basis unverified</small>
+            )}
             {point?.warnings.map((code) => <small key={code} className="metric-warning">{warningText(code)}</small>)}
           </div>
         ))}

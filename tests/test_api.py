@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from unittest.mock import Mock
 
@@ -37,6 +38,29 @@ def test_health_probes(client):
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "database_unavailable"
     service.get_company_dashboard.assert_not_called()
+
+
+@pytest.mark.parametrize(("level", "expect_info"), [("INFO", True), ("WARNING", False)])
+def test_log_level_controls_dashboard_diagnostics(monkeypatch, caplog, level, expect_info):
+    monkeypatch.setenv("LOG_LEVEL", level)
+    state, capture = make_capture()
+    service = DashboardService(POLICY, read_state=lambda *_: state, hydrate=lambda _: capture)
+    logger = "egx_financial_web.api.app"
+    with (
+        caplog.at_level(logging.WARNING, logger=logger),
+        TestClient(create_app(settings=APISettings(), service=service)) as http,
+    ):
+        caplog.handler.setLevel(logging.INFO)
+        response = http.get(URL)
+
+    assert response.status_code == 200
+    messages = [record.getMessage() for record in caplog.records if record.name == logger]
+    if expect_info:
+        (message,) = messages
+        assert f"request_id={response.headers['X-Request-ID']}" in message
+        assert "company=('EGX', 'SWDY') status=200 cache=hit refresh=None duration_ms=" in message
+    else:
+        assert messages == []
 
 
 @pytest.mark.parametrize("variant", ["fresh", "partial", "stale"])
