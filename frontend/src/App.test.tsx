@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import App from './App'
-import { dashboardFixture, dashboardResponse, errorResponse, partialDashboard, pendingResponse, staleDashboard } from './test/dashboardFixture'
+import { dashboardFixture, dashboardResponse, errorResponse, partialDashboard, pendingResponse, point, ratio, staleDashboard } from './test/dashboardFixture'
 
 // jsdom has no layout. Unit tests verify the numeric chart projection.
 vi.mock('recharts', async (importOriginal) => ({
@@ -22,6 +22,8 @@ it('starts without fake metrics, validates, loads and writes a shareable URL on 
   const fetch = mockFetch().mockReturnValue(new Promise<Response>((resolve) => { finish = resolve }))
   render(<App />)
   expect(screen.getByRole('heading', { name: 'Company financials' })).toBeTruthy()
+  expect(within(screen.getByRole('combobox', { name: 'Market' })).getAllByRole('option')
+    .map((option) => option.textContent)).toEqual(['EGX'])
   expect(fetch).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Analyze' }))
   expect(screen.getByLabelText('Ticker').getAttribute('aria-invalid')).toBe('true')
@@ -74,7 +76,7 @@ it('shows stale and partial coverage, retained and missing statements, and signe
   window.history.replaceState(null, '', '/?market=EGX&ticker=SWDY')
   mockFetch().mockResolvedValueOnce(dashboardResponse(partialDashboard()))
   render(<App />)
-  expect(await screen.findByText('Partial coverage')).toBeTruthy()
+  expect(await screen.findByText('Some statements unavailable')).toBeTruthy()
   expect(screen.getByText('Stale data')).toBeTruthy()
   expect(within(screen.getByRole('region', { name: 'Key financial metrics' })).getByText('N/A')).toBeTruthy()
   const income = screen.getByRole('tab', { name: 'Income Statement' })
@@ -85,8 +87,73 @@ it('shows stale and partial coverage, retained and missing statements, and signe
   expect(screen.getByRole('tab', { name: 'Cash Flow', selected: true })).toBeTruthy()
   const panel = within(screen.getByRole('tabpanel'))
   expect(panel.getByText('Retained from an earlier capture')).toBeTruthy()
-  expect(panel.getByText('-5,288')).toBeTruthy()
+  const scroll = panel.getByRole('region', { name: 'Cash Flow' })
+  expect(scroll.classList.contains('statement-scroll')).toBe(true)
+  expect(scroll.tabIndex).toBe(0)
+  expect(within(scroll).getByRole('columnheader', { name: 'Account' }).classList.contains('statement-account')).toBe(true)
+  expect(within(scroll).getByRole('rowheader', { name: /Capital Expenditures/ }).classList.contains('statement-account')).toBe(true)
+  expect(within(scroll).getByText('-5,288')).toBeTruthy()
   expect(screen.getByText('Cash Flow display and analysis use different captures.')).toBeTruthy()
+})
+
+it('starts at the latest analysis period and switches summaries only to exact API matches', async () => {
+  window.history.replaceState(null, '', '/?market=EGX&ticker=SWDY')
+  const data = dashboardFixture()
+  const latest = { start: null, end: '2026-09-30', basis: 'unknown' } as const
+  for (const key of ['free_cash_flow', 'operating_margin']) {
+    const metric = data.analysis.metrics.find((line) => line.metric === key)!
+    metric.points.push(point(null, {
+      period: latest,
+      reason: 'unknown_period_basis',
+      unit: key === 'operating_margin' ? ratio : metric.points[0].unit,
+    }))
+  }
+  data.analysis.metrics.find((line) => line.metric === 'net_margin')!.points.push(point('0', {
+    period: { ...latest, end: '2026-06-30' }, unit: ratio,
+  }))
+  data.statements.income_statement.series[0].points.push(point('99717', { period: latest }))
+  const ttm = data.analysis.metrics.find((line) => line.metric === 'ttm_revenue')!
+  ttm.points = [point('250000', {
+    period: { start: '2025-01-01', end: '2025-12-31', basis: 'ttm' },
+  })]
+  const fetch = mockFetch().mockResolvedValueOnce(dashboardResponse(data))
+  render(<App />)
+
+  const selector = await screen.findByRole('combobox', { name: 'Analysis period' }) as HTMLSelectElement
+  expect(selector.value).toBe('2026-09-30')
+  expect(Array.from(selector.options, (option) => option.value)).toEqual([
+    '2026-09-30', '2026-06-30', '2025-12-31',
+  ])
+  expect(screen.getByText('All statements available')).toBeTruthy()
+  const kpis = within(screen.getByRole('region', { name: 'Key financial metrics' }))
+  const card = (name: string) => within(kpis.getByRole('heading', { name }).parentElement!)
+  const statements = screen.getByRole('tabpanel')
+  const originalTable = within(statements).getByRole('table', { name: /^Income Statement/ })
+  const source = within(statements).getByRole('link', { name: 'StockAnalysis' })
+  expect(card('Revenue').getByText('EGP 99,717 million')).toBeTruthy()
+  for (const label of ['Free cash flow', 'Operating margin']) {
+    expect(card(label).getByText('N/A')).toBeTruthy()
+    expect(card(label).getByText('The reporting period basis is unverified.')).toBeTruthy()
+  }
+  const ttmPanel = within(screen.getByRole('heading', { name: 'Trailing 12 months' }).parentElement!)
+  expect(ttmPanel.queryByText('EGP 250,000 million')).toBeNull()
+
+  fireEvent.change(selector, { target: { value: '2025-12-31' } })
+  expect(card('Free cash flow').getByText('EGP 1,124 million')).toBeTruthy()
+  expect(card('Operating margin').getByText('7.51%')).toBeTruthy()
+  expect(card('Revenue').getByText('EGP 81,341 million')).toBeTruthy()
+  expect(ttmPanel.getByText('EGP 250,000 million')).toBeTruthy()
+  expect(ttmPanel.getByText('1 Jan 2025 – 31 Dec 2025')).toBeTruthy()
+
+  fireEvent.change(selector, { target: { value: '2026-06-30' } })
+  expect(card('Revenue').getByText('N/A')).toBeTruthy()
+  expect(card('Free cash flow').getByText('N/A')).toBeTruthy()
+  expect(card('Operating margin').getByText('N/A')).toBeTruthy()
+  expect(ttmPanel.queryByText('EGP 250,000 million')).toBeNull()
+  expect(within(statements).getByRole('table', { name: /^Income Statement/ })).toBe(originalTable)
+  expect(within(statements).getByRole('link', { name: 'StockAnalysis' })).toBe(source)
+  expect(within(statements).getByText('99,717')).toBeTruthy()
+  expect(fetch).toHaveBeenCalledTimes(1)
 })
 
 it('keeps duplicate additional rows, warning details, and verified source disclosure links', async () => {

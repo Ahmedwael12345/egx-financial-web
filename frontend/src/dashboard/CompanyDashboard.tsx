@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo } from 'react'
+import { lazy, Suspense, useId, useMemo, useState } from 'react'
 import { statementKeys, statementLabels, type Dashboard, type Point, type StatementKey } from '../api/types'
 import { formatDate, formatInstant, formatPoint, safeSourceUrl, titleFromKey, unavailableReason, warningText } from '../lib/format'
 import type { ChartSeries } from './FinancialCharts'
@@ -67,21 +67,23 @@ function AnalysisTable({ rows }: { rows: DisplayRow[] }) {
 
 export function CompanyDashboard({ data }: { data: Dashboard }) {
   const { company, data_status: status, analysis, statements, warnings } = data
-  const { reported, latestReportedDates, metrics } = useMemo(() => {
+  const periodId = useId()
+  const [preferredPeriod, setPreferredPeriod] = useState('')
+  const { reported, analysisDates, metrics } = useMemo(() => {
     const reported = new Map<StatementKey, Map<string, Point[]>>()
-    const latestReportedDates = new Map<StatementKey, string>()
     for (const key of statementKeys) {
-      const statement = data.statements[key]
-      reported.set(key, new Map(statement.series.map((line) => [line.concept, line.points])))
-      const dates = [...statement.series, ...statement.other_reported_lines].flatMap((line) => line.points.map((point) => point.period.end))
-      const latest = dates.reduce((left, right) => left > right ? left : right, '')
-      if (latest) latestReportedDates.set(key, latest)
+      reported.set(key, new Map(data.statements[key].series.map((line) => [line.concept, line.points])))
     }
     return {
-      reported, latestReportedDates,
+      reported,
+      analysisDates: [...new Set(data.analysis.metrics.flatMap((line) =>
+        line.points.map((point) => point.period.end),
+      ))].sort().reverse(),
       metrics: new Map(data.analysis.metrics.map((line) => [line.metric, line.points])),
     }
   }, [data])
+  const latestPeriod = analysisDates[0]
+  const selectedPeriod = analysisDates.includes(preferredPeriod) ? preferredPeriod : latestPeriod
 
   const income = 'income_statement'
   const cash = 'cash_flow_statement'
@@ -92,12 +94,20 @@ export function CompanyDashboard({ data }: { data: Dashboard }) {
     statements[cash].source?.retrieved_at === analysis.retrieved_at
 
   function reportedRow(statement: StatementKey, key: string, label: string): DisplayRow {
-    const date = latestReportedDates.get(statement)
-    return { label, date, point: reported.get(statement)?.get(key)?.find((point) => point.period.end === date) }
+    return {
+      label,
+      date: selectedPeriod,
+      point: reported.get(statement)?.get(key)?.find((point) => point.period.end === selectedPeriod),
+    }
   }
 
   function metricRow(key: string, label: string): DisplayRow {
-    return { label, point: metrics.get(key)?.at(-1), derived: true }
+    return {
+      label,
+      date: selectedPeriod,
+      point: metrics.get(key)?.find((point) => point.period.end === selectedPeriod),
+      derived: true,
+    }
   }
 
   function reportedChart(statement: StatementKey, key: string, label: string, capture = statement as string): ChartSeries {
@@ -123,7 +133,9 @@ export function CompanyDashboard({ data }: { data: Dashboard }) {
         <div className="data-status" aria-label="Data status">
           <div className="tags">
             <span className={`tag tag-${stale ? 'stale' : 'fresh'}`}>{stale ? 'Stale data' : status.freshness === 'fresh' ? 'Fresh data' : 'Available data'}</span>
-            <span className={`tag tag-${partial ? 'stale' : 'fresh'}`}>{partial ? 'Partial coverage' : 'Complete coverage'}</span>
+            <span className={`tag tag-${status.coverage === 'partial' ? 'stale' : 'fresh'}`}>
+              {status.coverage === 'partial' ? 'Some statements unavailable' : 'All statements available'}
+            </span>
             {status.refresh_in_progress && <span className="tag">Refresh in progress</span>}
           </div>
           <p>Last accepted {formatInstant(status.last_accepted_at)}</p>
@@ -136,6 +148,24 @@ export function CompanyDashboard({ data }: { data: Dashboard }) {
           {partial && <p>Analysis includes {analysis.included_statements.map((key) => statementLabels[key]).join(', ') || 'no statements'} from its accepted capture.</p>}
         </div>
       )}
+
+      <div className="analysis-period">
+        <div className="field">
+          <label htmlFor={periodId}>Analysis period</label>
+          <select id={periodId} value={selectedPeriod ?? ''} disabled={!latestPeriod}
+            aria-describedby={`${periodId}-context`}
+            onChange={(event) => setPreferredPeriod(event.target.value)}>
+            {!latestPeriod && <option value="">No analysis periods</option>}
+            {analysisDates.map((date) => (
+              <option value={date} key={date}>{formatDate(date)}{date === latestPeriod ? ' (latest)' : ''}</option>
+            ))}
+          </select>
+        </div>
+        <p id={`${periodId}-context`} className="section-context">
+          {selectedPeriod && selectedPeriod !== latestPeriod ? 'Historical period. ' : ''}
+          Applies to metric summaries. Statements and charts show their full history.
+        </p>
+      </div>
 
       <section className="kpi-grid" aria-label="Key financial metrics">
         {kpis.map(({ label, point, date, derived }) => (

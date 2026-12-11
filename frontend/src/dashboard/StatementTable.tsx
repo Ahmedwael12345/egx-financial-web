@@ -12,12 +12,12 @@ function StatementTable({ title, rows }: { title: string; rows: Row[] }) {
   const dates = [...new Set(rows.flatMap((row) => row.points.map((point) => point.period.end)))].sort().reverse()
   if (!rows.length || !dates.length) return <p className="empty">No rows available in this section.</p>
   return (
-    <div className="table-scroll" tabIndex={0} role="region" aria-label={title}>
+    <div className="table-scroll statement-scroll" tabIndex={0} role="region" aria-label={title}>
       <table className="statement-table">
         <caption className="sr-only">{title}. Latest reporting period first.</caption>
         <thead>
           <tr>
-            <th scope="col">Account</th>
+            <th scope="col" className="statement-account"><span>Account</span></th>
             {dates.map((date) => <th key={date} scope="col">{formatDate(date)}</th>)}
           </tr>
         </thead>
@@ -28,7 +28,9 @@ function StatementTable({ title, rows }: { title: string; rows: Row[] }) {
             const sharedUnit = unitLabels.size === 1 ? [...unitLabels][0] : null
             return (
               <tr key={row.key}>
-                <th scope="row">{row.label}{sharedUnit && <small>{sharedUnit}</small>}</th>
+                <th scope="row" className="statement-account">
+                  <span>{row.label}{sharedUnit && <small>{sharedUnit}</small>}</span>
+                </th>
                 {dates.map((date) => {
                   const point = points.get(date)
                   return <td key={date}>
@@ -101,13 +103,13 @@ export function StatementTabs({ dashboard }: { dashboard: Dashboard }) {
           .map((item) => <p key={item.code} className="statement-note">{warningText(item.code)} ({item.count})</p>)}
         {statement.state === 'missing' ? <p className="empty">This statement is not available.</p> : (
           <>
-            <StatementTable title={statementLabels[selected]} rows={statement.series.map((line) => ({
+            <StatementTable key={selected} title={statementLabels[selected]} rows={statement.series.map((line) => ({
               key: line.concept,
               label: line.source_labels.length === 1 ? line.source_labels[0] : titleFromKey(line.concept),
               points: line.points,
             }))} />
             {groups.size > 0 && (
-              <details className="additional-lines">
+              <details key={`${selected}-additional`} className="additional-lines">
                 <summary>Additional reported lines</summary>
                 {[...groups].map(([section, rows]) => (
                   <div key={section ?? ''}>
